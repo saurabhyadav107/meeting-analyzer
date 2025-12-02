@@ -20,7 +20,11 @@ def analyze_audio(file):
         response = requests.post(f"{API_BASE_URL}/analyze-meeting", files=files)
         
         if response.status_code == 200:
-            return response.json()
+            result  = response.json()
+            st.session_state.uploaded_file_content = file.getvalue()
+            st.session_state.uploaded_file_name = file.name
+            st.session_state.full_transcription = result.get("transcription_preview", "")
+            return result
         else:
             st.error(f"API Error: {response.status_code} - {response.text}")
             return None
@@ -95,15 +99,7 @@ def main():
                 st.markdown("#### 👥 Participants")
                 for participant in mom["participants"]:
                     st.write(f"• {participant}")
-            
-            with col2:
-                st.markdown("#### ✅ Key Decisions")
-                for decision in mom["key_decisions"]:
-                    st.write(f"• {decision}")
-                
-                st.markdown("#### 🚀 Next Steps")
-                for step in mom["next_steps"]:
-                    st.write(f"• {step}")
+                        
         
         with tab2:
             st.subheader("Action Points")
@@ -123,13 +119,32 @@ def main():
                 st.info("No actionable items detected in this meeting.")
         
         with tab3:
-            st.subheader("Transcription Preview")
-            st.text_area(
-                "Full Transcription",
-                result["transcription_preview"],
-                height=300,
-                disabled=True
-            )
+            st.subheader("Meeting Transcription")
+            
+            if st.button("🔄 Load Full Transcription", key="load_full_transcription"):
+                with st.spinner("Retrieving full transcription..."):
+                    # You would need to implement this endpoint in your API
+                    full_response = requests.get(f"{API_BASE_URL}/get-full-transcription")
+                    if full_response.status_code == 200:
+                        full_data = full_response.json()
+                        st.session_state.full_transcription = full_data.get("full_transcription", "")
+            
+            # Check if we have full transcription in session state
+            if "full_transcription" in st.session_state and st.session_state.full_transcription:
+                st.text_area(
+                    "Full Transcription",
+                    value=st.session_state.full_transcription,
+                    height=500,
+                    key="full_transcription_session"
+                )
+            else:
+                st.text_area(
+                    "Transcription Preview", 
+                    value=result["transcription_preview"],
+                    height=300,
+                    key="preview_only"
+                )
+                st.info("💡 The full transcription is available in the downloaded Word document.")
         
         with tab4:
             st.subheader("Download Options")
