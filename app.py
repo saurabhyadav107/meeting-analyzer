@@ -3,6 +3,7 @@ import requests
 import os
 import json
 from datetime import datetime
+import time
 
 # Configuration
 API_BASE_URL = os.getenv("API_URL", "http://localhost:8000")
@@ -12,15 +13,29 @@ def init_session_state():
         st.session_state.analysis_result = None
     if "uploaded_file" not in st.session_state:
         st.session_state.uploaded_file = None
+    if "full_transcription" not in st.session_state:
+        st.session_state.full_transcription = ""
 
-def analyze_audio(file):
-    """Send audio file to FastAPI for analysis"""
+def analyze_audio(file, Title, dateandtime, venue):
     try:
-        files = {"file": (file.name, file.getvalue(), file.type)}
-        response = requests.post(f"{API_BASE_URL}/analyze-meeting", files=files)
+        files = {
+            "file": (file.name, file.getvalue(), file.type)
+        }
+
+        data = {
+            "Title": Title,
+            "dateandtime": dateandtime,
+            "venue": venue
+        }
+
+        response = requests.post(
+            f"{API_BASE_URL}/analyze-meeting",
+            files=files,
+            data=data
+        )
         
         if response.status_code == 200:
-            result  = response.json()
+            result = response.json()
             st.session_state.uploaded_file_content = file.getvalue()
             st.session_state.uploaded_file_name = file.name
             st.session_state.full_transcription = result.get("transcription_preview", "")
@@ -28,6 +43,7 @@ def analyze_audio(file):
         else:
             st.error(f"API Error: {response.status_code} - {response.text}")
             return None
+
     except Exception as e:
         st.error(f"Connection error: {str(e)}")
         return None
@@ -44,167 +60,205 @@ def download_text_file(filename):
     except Exception as e:
         st.error(f"Download connection error: {str(e)}")
         return None
+    
+
 
 def main():
     st.set_page_config(
-        page_title="Meeting Analyzer",
+        page_title="AI Meeting Analyzer",
         page_icon="🎙️",
         layout="wide"
     )
-    
+
     init_session_state()
-    
-    st.title("🎙️ AI Meeting Analyzer")
-    st.markdown("Upload a meeting recording to get automated transcription, meeting minutes, and action points. Results are automatically saved to text files.")
-    
-    # File upload section
-    st.header("1. Upload Meeting Recording")
-    uploaded_file = st.file_uploader(
-        "Choose an audio file",
-        type=["mp3", "wav", "m4a", "ogg"],
-        help="Supported formats: MP3, WAV, M4A, OGG"
+
+    # Header
+    st.markdown(
+        """
+        <h1 style="margin-bottom:0">🎙️ AI Meeting Analyzer</h1>
+        <p style="font-size:16px; color:#555;">
+        Upload an audio file to automatically generate meeting minutes, action items, and transcription.
+        Results are saved and downloadable.
+        </p>
+        """,
+        unsafe_allow_html=True
     )
-    
+
+    # Meeting details input
+    with st.container():
+        st.markdown("### Meeting Details")
+        colA, colB, colC = st.columns(3)
+        with colA:
+            Title = st.text_input("Meeting Title")
+        with colB:
+            dateandtime = st.text_input("Date & Time")
+        with colC:
+            venue = st.text_input("Venue")
+
+    st.markdown("---")
+
+    # File upload
+    st.markdown("### Upload Recording")
+    uploaded_file = st.file_uploader(
+        "Audio file",
+        type=["mp3", "wav", "m4a", "ogg", "mp4"],
+        help="Supported formats: mp3, wav, m4a, ogg, mp4"
+    )
+
     if uploaded_file:
         st.session_state.uploaded_file = uploaded_file
         st.audio(uploaded_file, format=uploaded_file.type)
-        
-        # Analyze button
-        if st.button("Analyze Meeting", type="primary", use_container_width=True):
-            with st.spinner("Analyzing meeting and saving to text file... This may take a few moments."):
-                result = analyze_audio(uploaded_file)
+
+        if st.button("Start Analysis", type="primary", use_container_width=True):
+            if not Title:
+                st.error("Please provide a meeting Title.")
+            else:
+                with st.spinner("Analyzing meeting and saving to text file..."):
+                    result = analyze_audio(uploaded_file, Title, dateandtime, venue)
+
                 st.session_state.analysis_result = result
-                if result:
-                    st.success("Analysis completed and saved to text file!")
-    
+                st.success("Analysis completed!")
+
+
     # Display results
     if st.session_state.analysis_result:
         result = st.session_state.analysis_result
-        
-        st.header("📋 Meeting Analysis Results")
-        
-        # Create tabs for different sections
-        tab1, tab2, tab3, tab4 = st.tabs(["Meeting Minutes", "Action Points", "Transcription", "Download"])
-        
+
+        st.markdown("## Results")
+        tab1, tab2, tab3, tab4 = st.tabs([
+            "Meeting Minutes",
+            "Action Items",
+            "Transcription",
+            "Downloads"
+        ])
+
+        # ------------------------------
+        # Meeting Minutes
+        # ------------------------------
         with tab1:
-            st.subheader("Meeting Minutes")
             mom = result["meeting_minutes"]
+            st.markdown("### Summary")
             
-            col1, col2 = st.columns(2)
             
-            with col1:
-                st.markdown("#### 📝 Summary")
-                st.write(mom["summary"])
-                
-                st.markdown("#### 👥 Participants")
-                for participant in mom["participants"]:
-                    st.write(f"• {participant}")
-                        
+            st.markdown("#### Summary 1")
+            st.write(mom.get("summary1", ""))
+            st.markdown("#### Summary 2")
+            st.write(mom.get("summary2", ""))
         
+            st.markdown("#### Participants")
+            for p in mom.get("participants", []):
+                st.write(f"• {p}")
+        # ------------------------------
+        # Action Points
+        # ------------------------------
         with tab2:
-            st.subheader("Action Points")
-            action_points = result["action_points"]
-            
-            if action_points:
-                for i, action in enumerate(action_points, 1):
-                    with st.expander(f"Action {i}: {action['task']}"):
-                        col1, col2, col3 = st.columns(3)
+            st.markdown("### Action Points")
+            actions = result.get("action_points", [])
+
+            if actions:
+                for i, act in enumerate(actions, 1):
+                    with st.expander(f"🔹 {act['task']}"):
+                        # Use columns for structured layout
+                        col1, col2, col3 = st.columns([2, 2, 1])
+
+                        # Assignee
                         with col1:
-                            st.metric("Assignee", action["assignee"])
+                            st.markdown(
+                                f"<p style='font-weight:600; font-size:16px; margin-bottom:0'>Assignee</p>"
+                                f"<p style='font-size:14px; color:#444'>{act.get('assignee','Not specified')}</p>",
+                                unsafe_allow_html=True
+                            )
+
+                        # Deadline
                         with col2:
-                            st.metric("Deadline", action["deadline"])
+                            st.markdown(
+                                f"<p style='font-weight:600; font-size:16px; margin-bottom:0'>Deadline</p>"
+                                f"<p style='font-size:14px; color:#444'>{act.get('deadline','Not specified')}</p>",
+                                unsafe_allow_html=True
+                            )
+
+                        # Priority
                         with col3:
-                            st.metric("Priority", action["priority"])
+                            priority = act.get('priority','Medium')
+                            color = "#d9534f" if priority.lower()=='high' else "#f0ad4e" if priority.lower()=='medium' else "#5bc0de"
+                            st.markdown(
+                                f"<p style='font-weight:600; font-size:16px; margin-bottom:0'>Priority</p>"
+                                f"<p style='font-size:14px; color:{color}; font-weight:600'>{priority}</p>",
+                                unsafe_allow_html=True
+                            )
             else:
-                st.info("No actionable items detected in this meeting.")
-        
+                st.info("No action items detected.")
+
+
+        # ------------------------------
+        # Transcription
+        # ------------------------------
         with tab3:
-            st.subheader("Meeting Transcription")
-            
-            if st.button("🔄 Load Full Transcription", key="load_full_transcription"):
-                with st.spinner("Retrieving full transcription..."):
-                    # You would need to implement this endpoint in your API
-                    full_response = requests.get(f"{API_BASE_URL}/get-full-transcription")
-                    if full_response.status_code == 200:
-                        full_data = full_response.json()
-                        st.session_state.full_transcription = full_data.get("full_transcription", "")
-            
-            # Check if we have full transcription in session state
-            if "full_transcription" in st.session_state and st.session_state.full_transcription:
-                st.text_area(
-                    "Full Transcription",
-                    value=st.session_state.full_transcription,
-                    height=500,
-                    key="full_transcription_session"
-                )
-            else:
-                st.text_area(
-                    "Transcription Preview", 
-                    value=result["transcription_preview"],
-                    height=300,
-                    key="preview_only"
-                )
-                st.info("💡 The full transcription is available in the downloaded Word document.")
-        
+            st.markdown("### Full Transcription")
+            # if st.button("Load Full Transcription"):
+            #     with st.spinner("Fetching full transcription..."):
+            #         full_resp = requests.get(f"{API_BASE_URL}/get-full-transcription")
+            #         if full_resp.status_code == 200:
+            #             st.session_state.full_transcription = full_resp.json().get("full_transcription", "")
+
+            transcription = st.session_state.get("full_transcription") or result.get("transcription_preview", "")
+            st.text_area(
+                "Transcription",
+                transcription,
+                height=650
+            )
+
+        # ------------------------------
+        # Downloads
+        # ------------------------------
         with tab4:
-            st.subheader("Download Options")
-            
-            # Text file download
-            if result.get("text_filename"):
-                st.markdown("#### 📄 Text File (Automatically Generated)")
-                st.info(f"Text file has been automatically saved as: **{result['text_filename']}**")
-                
-                # Download button for the automatically generated text file
-                file_content = download_text_file(result['text_filename'])
-                if file_content:
+            st.markdown("### Download Files")
+
+            # Generated docs file
+            text_filename = result.get("text_filename")
+            if text_filename:
+                st.info(f"Generated file: {text_filename}")
+                file_data = download_text_file(text_filename)
+                if file_data:
                     st.download_button(
-                        label="📥 Download Text File",
-                        data=file_content,
-                        file_name=result['text_filename'],
+                        label="📥 Download Docs File",
+                        data=file_data,
+                        file_name=text_filename,
                         mime="text/plain",
                         use_container_width=True
                     )
-            
+
             # JSON Export
-            st.markdown("#### 📊 JSON Export")
+            st.markdown("### Export JSON")
             st.download_button(
-                label="Download as JSON",
+                "Download JSON",
                 data=json.dumps(result, indent=2, default=str),
-                file_name=f"meeting_analysis_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+                file_name=f"meeting_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
                 mime="application/json",
                 use_container_width=True
             )
-            
-            # List all available text files
-            st.markdown("#### 📂 All Generated Text Files")
+
+            # List previous files
+            st.markdown("### Previous Files")
             try:
-                files_response = requests.get(f"{API_BASE_URL}/list-text-files")
-                if files_response.status_code == 200:
-                    files_data = files_response.json()
-                    if files_data.get("files"):
-                        for file_info in files_data["files"][:5]:  # Show last 5 files
-                            col1, col2, col3 = st.columns([3, 2, 1])
-                            with col1:
-                                st.text(file_info["filename"])
-                            with col2:
-                                st.text(f"Size: {file_info['size']} bytes")
-                            with col3:
-                                if st.button("Download", key=file_info["filename"]):
-                                    file_content = download_text_file(file_info["filename"])
-                                    if file_content:
-                                        st.download_button(
-                                            label="Download",
-                                            data=file_content,
-                                            file_name=file_info["filename"],
-                                            mime="text/plain",
-                                            key=f"dl_{file_info['filename']}"
-                                        )
-                    else:
-                        st.info("No text files found.")
-                else:
-                    st.error("Could not retrieve file list")
+                resp = requests.get(f"{API_BASE_URL}/list-text-files")
+                if resp.status_code == 200:
+                    files = resp.json().get("files", [])
+                    for f in files[:5]:
+                        f1, f2, f3 = st.columns([4, 2, 2])
+                        f1.write(f["filename"])
+                        f2.write(f"{f['size']} bytes")
+                        if f3.button("Download", key=f["filename"]):
+                            fc = download_text_file(f["filename"])
+                            if fc:
+                                st.download_button(
+                                    "Save",
+                                    fc,
+                                    file_name=f["filename"],
+                                    key=f"save_{f['filename']}"
+                                )
             except Exception as e:
-                st.error(f"Error loading file list: {str(e)}")
+                st.error(f"Error loading previous files: {str(e)}")
 
 if __name__ == "__main__":
     main()

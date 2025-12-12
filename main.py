@@ -4,7 +4,7 @@ import aiofiles
 import asyncio
 import json
 import re
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -36,7 +36,7 @@ app.add_middleware(
 # Configuration
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 MAX_FILE_SIZE = 1000 * 1024 * 1024  # 10MB
-ALLOWED_EXTENSIONS = ["mp3", "wav", "m4a", "ogg"]
+ALLOWED_EXTENSIONS = ["mp3", "wav", "m4a", "ogg", "mp4"]
 UPLOAD_DIR = "uploads"
 EXPORT_DIR = "exports"
 
@@ -58,9 +58,8 @@ class ActionPoint(BaseModel):
     priority: str
 
 class MeetingMinutes(BaseModel):
-    summary: str
-    #key_decisions: List[str]
-    #next_steps: List[str]
+    summary1: str
+    summary2: str
     participants: List[str]
 
 class AnalysisResponse(BaseModel):
@@ -126,7 +125,7 @@ async def transcribe_audio(audio_path: str) -> str:
         
         # Generate transcription
         response = audio_model.generate_content([
-            "Create an accurate transcript of this meeting audio. Remove filler words and hesitations such as um, uh, you know, like, kinda, sorta, and anything similar. No summaries. No extra commentary. Only the cleaned transcript.",
+            "Create a precise cleaned transcript of the meeting audio. Remove filler words and hesitations such as um, uh, you know, like, kinda, sorta, repeated phrases, false starts, and anything similar. Preserve all meaningful sentences exactly as spoken and keep the original order. Do not summarize, rephrase, interpret, or add commentary. Do not produce lists, formatting, or analysis. Output only the cleaned transcript as plain text in paragraphs.",
             audio_file
         ])
 
@@ -139,7 +138,7 @@ async def transcribe_audio(audio_path: str) -> str:
     except Exception as e:
         raise Exception(f"Transcription failed: {str(e)}")
 
-def parse_json_response(text: str):
+def parse_json_response_act(text: str):
     """Extract JSON from Gemini response"""
     # Try to find JSON in the response
     json_match = re.search(r'\{.*\}', text, re.DOTALL)
@@ -155,6 +154,33 @@ def parse_json_response(text: str):
     # Fallback: return as raw text
     return {"raw_response": text}
 
+def parse_json_response(result_text: str) -> dict:
+    # result_text might come wrapped in a list
+    if isinstance(result_text, list):
+        result_text = result_text[0]
+
+    # Remove backticks, code fences, markdown
+    cleaned = re.sub(r"```([^`]*)```", r"\1", result_text, flags=re.DOTALL)
+    cleaned = cleaned.replace("```json", "").replace("```", "").strip()
+
+    # Try direct JSON parse first
+    try:
+        return json.loads(cleaned)
+    except:
+        pass
+
+    # If that fails, extract the JSON object substring manually
+    match = re.search(r"\{[\s\S]*\}", cleaned)
+    if match:
+        json_str = match.group(0)
+        try:
+            return json.loads(json_str)
+        except json.JSONDecodeError:
+            return {"raw_response": result_text}
+    # print("No JSON object found. Raw output:")
+    # print(cleaned)
+    # return {}
+
 async def generate_meeting_analysis(transcription: str) -> dict:
     """Generate meeting minutes and action points"""
     
@@ -165,11 +191,24 @@ async def generate_meeting_analysis(transcription: str) -> dict:
         Generate a summary from the transcription below.
         Produce a **valid JSON object only**, following this exact structure:
         {{
-            "summary": "An overview of what was covered with key points made by each speaker.",           
+            "summary1": "An overview of what was covered with key points made by each speaker in well-structured paragraphs.",
+            "summary2": "An overview of what was covered with key points made by each speaker given as bullet points.",,        
             "participants": ["List of participants mentioned or clearly implied."]
         }}
 
-        Use clear, direct language. If some fields are not explicitly stated in the transcription, infer them reasonably—but never invent unrealistic details.
+        STRICT RULES:
+            1. "summary2" **must be a single string**, never an array, never a list, never nested JSON.
+            2. Bullet formatting inside summary2 must follow this exact pattern:
+               - **Speaker Name:**
+                   - point 1
+                   - point 2
+               - **Another Speaker:**
+                   - point 1
+            3. Do NOT wrap summary2 inside arrays.
+            4. Do NOT return Markdown blocks or code fences.
+            5. Do NOT include trailing commas.
+            6. Do NOT include any unescaped double quotes inside the values. If needed, replace with single quotes.
+            7. Only return valid JSON. No explanations or text outside the JSON.
         Transcription:
         {transcription_short}
         """
@@ -212,281 +251,238 @@ async def generate_meeting_analysis(transcription: str) -> dict:
         return {
             "transcription": transcription,
             "meeting_minutes": parse_json_response(mom_response.text),
-            "action_points": parse_json_response(action_response.text)
+            "action_points": parse_json_response_act(action_response.text)
         }
         
     except Exception as e:
         raise Exception(f"Analysis generation failed: {str(e)}")
 
-# async def generate_meeting_analysis(transcription: str) -> dict:
-#     """Generate meeting minutes and action points"""
-    
-#     # Simple string concatenation approach
-#     transcription_short = transcription[:15000]
-    
-#     mom_prompt = f"""
-# Generate clear, accurate meeting minutes based strictly on the transcript.
 
-# Return ONLY a JSON object in this structure:
-# {{
-#   "summary": "short, factual overview of what was discussed",
-#   "next_steps": ["specific follow-up points in order of importance"],
-#   "participants": ["names mentioned in the transcript"]
-# }}
+def save_analysis_to_word_file(
+        Title: str,
+    analysis_result: dict,
+    filename: str = None,
+    dateandtime: str = None,
+    venue: str = None
+) -> tuple[str, str]:
 
-# Guidelines:
-# - Do not invent details. If something isn’t in the transcript, leave it out.
-# - Keep the summary crisp and focused.
-# - List only actionable next steps.
-# - Include participants only if they are explicitly mentioned.
+    from docx import Document
+    from docx.shared import Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    import os
+    from datetime import datetime
 
-# Transcript:
-# {transcription_short}
-# """
+    File_name = filename or "Meeting Report"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-    
-#     action_points_prompt = f"""
-# Extract clear, actionable tasks from the meeting transcript.
-
-# Return ONLY a JSON array in this format:
-# [
-#   {{
-#     "task": "what needs to be done",
-#     "assignee": "who will do it (or null if not specified)",
-#     "deadline": "date or timeframe (or null if not mentioned)",
-#     "priority": "High | Medium | Low"
-#   }}
-# ]
-
-# Rules:
-# - Infer reasonable deadlines or assignees only if they are strongly implied.
-# - Skip anything that isn’t an actual action item.
-# - Keep tasks short and precise.
-
-# Transcript:
-# {transcription_short}
-# """
-
-    
-#     try:
-#         # Generate meeting minutes
-#         mom_response = model.generate_content(mom_prompt)
-        
-#         # Generate action points
-#         action_response = model.generate_content(action_points_prompt)
-        
-#         return {
-#             "transcription": transcription,
-#             "meeting_minutes": parse_json_response(mom_response.text),
-#             "action_points": parse_json_response(action_response.text)
-#         }
-        
-#     except Exception as e:
-#         raise Exception(f"Analysis generation failed: {str(e)}")
-
-def save_analysis_to_word_file(analysis_result: dict, filename: str = None) -> tuple[str, str]:
-    """Save analysis results to a Word document and return (file_path, filename)"""
     if not filename:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"{filename}.docx"
+        filename = f"Meeting_{timestamp}.docx"
     else:
         filename = f"{filename}.docx"
-    
+
     file_path = os.path.join(EXPORT_DIR, filename)
-    
-    # Extract data from analysis result
+
     mom = analysis_result.get("meeting_minutes", {})
     action_points = analysis_result.get("action_points", [])
     transcription = analysis_result.get("transcription", "")
-    
-    # Create a new Document
+
     doc = Document()
-    
-    # Set up styles
-    style = doc.styles['Normal']
-    font = style.font
-    font.name = 'Arial'
-    font.size = Pt(11)
-    
-    # Title
-    title = doc.add_heading(name, 0)
+
+    # Base style
+    style = doc.styles["Normal"]
+    style.font.name = "Arial"
+    style.font.size = Pt(11)
+
+    # MAIN HEADING
+    title = doc.add_heading(Title, level=0)
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    
-    # Date
-    date_para = doc.add_paragraph(f'Generated on: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}')
-    date_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    date_para.runs[0].bold = True
-    
-    doc.add_paragraph()  # Add spacing
-    
-    # MEETING MINUTES SECTION
-    doc.add_heading('MEETING MINUTES', level=1)
-    
-    # Summary
-    doc.add_heading('Summary:', level=2)
-    summary_para = doc.add_paragraph(mom.get('summary', 'No summary available'))
-    
-    # Key Decisions
-    # doc.add_heading('Key Decisions', level=2)
-    # if mom.get('key_decisions'):
-    #     for decision in mom.get('key_decisions', []):
-    #         decision_para = doc.add_paragraph(decision, style='List Bullet')
-    # else:
-    #     doc.add_paragraph('No key decisions identified', style='List Bullet')
-    
-    # Next Steps
-    # doc.add_heading('Next Steps', level=2)
-    # if mom.get('next_steps'):
-    #     for step in mom.get('next_steps', []):
-    #         step_para = doc.add_paragraph(step, style='List Bullet')
-    # else:
-    #     doc.add_paragraph('No next steps identified', style='List Bullet')
-    
-    # Participants
-    doc.add_heading('Participants', level=2)
-    if mom.get('participants'):
-        for participant in mom.get('participants', []):
-            participant_para = doc.add_paragraph(participant, style='List Bullet')
+
+    # SUBHEADING
+    sub = doc.add_paragraph("Meeting Analysis")
+    sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    sub.runs[0].bold = True
+    sub.runs[0].font.size = Pt(14)
+
+    doc.add_paragraph()
+
+    # DATE & TIME + VENUE SECTION
+    if dateandtime:
+        dt_para = doc.add_paragraph()
+        dt_para.add_run("Date: ").bold = True
+        dt_para.add_run(dateandtime)
+
+    if venue:
+        venue_para = doc.add_paragraph()
+        venue_para.add_run("Place: ").bold = True
+        venue_para.add_run(venue)
+
+    doc.add_paragraph()
+
+    # PARTICIPANTS
+    doc.add_heading("Participants", level=1)
+    participants = mom.get("participants")
+
+    if participants:
+        for p in participants:
+            doc.add_paragraph(p, style="List Bullet")
     else:
-        doc.add_paragraph('No participants identified', style='List Bullet')
-    
-    doc.add_page_break()  # Page break before action points
-    
-    # ACTION POINTS SECTION
-    doc.add_heading('ACTION POINTS', level=1)
-    
+        doc.add_paragraph("No participants identified", style="List Bullet")
+
+    doc.add_paragraph()
+
+    # MEETING MINUTES
+    doc.add_heading("Meeting Minutes", level=1)
+
+    summary1 = mom.get("summary1", "No summary available")
+
+    para = doc.add_paragraph()
+    run_label = para.add_run("Summary option1:  ")
+    run_label.bold = True
+    para.add_run(summary1)
+
+    doc.add_paragraph()
+
+    # Second Summary
+    summary2 = mom.get("summary2", "No summary available")
+
+    doc.add_heading("Summary Option 2", level=2)
+
+    lines = [l for l in summary2.split("\n") if l.strip()]
+
+    bold_pattern = re.compile(r"\*\*(.*?)\*\*")   # matches **bold**
+
+    for line in lines:
+        raw = line.rstrip()
+
+        # Count leading spaces → nesting level
+        leading_spaces = len(line) - len(line.lstrip())
+
+        if leading_spaces >= 8:
+            style = "List Bullet 3"
+        elif leading_spaces >= 4:
+            style = "List Bullet 2"
+        else:
+            style = "List Bullet"
+
+        # Strip leading markdown bullets (- or •)
+        clean_text = raw.lstrip("-• ").strip()
+
+        # Create paragraph
+        p = doc.add_paragraph(style=style)
+
+        # Process bold segments
+        pos = 0
+        for match in bold_pattern.finditer(clean_text):
+            start, end = match.span()
+
+            # Normal text before bold
+            if start > pos:
+                p.add_run(clean_text[pos:start])
+
+            # Bold text
+            bold_text = match.group(1)
+            run = p.add_run(bold_text)
+            run.bold = True
+
+            pos = end
+
+        # Remaining normal text after last bold
+        if pos < len(clean_text):
+            p.add_run(clean_text[pos:])
+
+    doc.add_paragraph()
+
+    # ACTION POINTS
+    doc.add_heading("Action Points", level=1)
+
     if action_points:
-        for i, ap in enumerate(action_points, 1):
-            # Action point heading
-            action_heading = doc.add_heading(f'Action Point {i}', level=2)
-            
-            # Create a table for action point details
-            table = doc.add_table(rows=4, cols=2)
-            table.style = 'Light Grid Accent 1'
-            
-            # Table headers and data
-            table.cell(0, 0).text = 'Task'
-            table.cell(0, 1).text = ap.get("task", "N/A")
-            
-            table.cell(1, 0).text = 'Assignee'
-            table.cell(1, 1).text = ap.get("assignee", "N/A")
-            
-            table.cell(2, 0).text = 'Deadline'
-            table.cell(2, 1).text = ap.get("deadline", "N/A")
-            
-            table.cell(3, 0).text = 'Priority'
-            priority_cell = table.cell(3, 1)
-            priority_cell.text = ap.get("priority", "Medium")
-            
-            # Color code priority
-            priority = ap.get("priority", "").lower()
-            if priority == 'high':
-                for paragraph in priority_cell.paragraphs:
-                    for run in paragraph.runs:
-                        run.font.color.rgb = RGBColor(255, 0, 0)  # Red
-            elif priority == 'medium':
-                for paragraph in priority_cell.paragraphs:
-                    for run in paragraph.runs:
-                        run.font.color.rgb = RGBColor(255, 165, 0)  # Orange
-            
-            doc.add_paragraph()  # Add spacing between action points
+        # Table with Sr.No + Task + Assignee + Deadline + Priority
+        table = doc.add_table(rows=1, cols=5)
+        table.style = "Light Grid Accent 1"
+
+        hdr = table.rows[0].cells
+        hdr[0].text = "Sr. No."
+        hdr[1].text = "Task"
+        hdr[2].text = "Assignee"
+        hdr[3].text = "Deadline"
+        hdr[4].text = "Priority"
+
+        for idx, ap in enumerate(action_points, start=1):
+            if isinstance(ap, dict):
+                task = ap.get("task", "")
+                assignee = ap.get("assignee", "")
+                deadline = ap.get("deadline", "")
+                priority = ap.get("priority", "Medium")
+            else:
+                task = ap.task
+                assignee = ap.assignee
+                deadline = ap.deadline
+                priority = ap.priority
+
+            row = table.add_row().cells
+
+            row[0].text = str(idx)
+            row[1].text = task
+            row[2].text = assignee
+            row[3].text = deadline
+            row[4].text = priority
+
+            # priority color
+            priority_lower = priority.lower()
+            for paragraph in row[4].paragraphs:
+                for run in paragraph.runs:
+                    if priority_lower == "high":
+                        run.font.color.rgb = RGBColor(255, 0, 0)
+                    elif priority_lower == "medium":
+                        run.font.color.rgb = RGBColor(255, 165, 0)
+                    else:
+                        run.font.color.rgb = RGBColor(0, 128, 0)
+
+            # spacing between rows
+            doc.add_paragraph(" ")
+
     else:
-        doc.add_paragraph('No action points identified', style='List Bullet')
-    
-    doc.add_page_break()  # Page break before transcription
-    
-    # TRANSCRIPTION SECTION
-    doc.add_heading('MEETING TRANSCRIPTION', level=1)
-    
+        doc.add_paragraph("No action points identified", style="List Bullet")
+
+    doc.add_page_break()
+
+    # TRANSCRIPTION
+    doc.add_heading("Meeting Transcription", level=1)
+
     if transcription:
-        # Split transcription into paragraphs for better formatting
-        paragraphs = transcription.split('\n')
-        for para in paragraphs:
-            if para.strip():  # Only add non-empty paragraphs
-                transcription_para = doc.add_paragraph(para.strip())
-                transcription_para.style = doc.styles['Normal']
+        for para in transcription.split("\n"):
+            if para.strip():
+                doc.add_paragraph(para.strip())
     else:
-        doc.add_paragraph('No transcription available')
-    
-    # Save the document
+        doc.add_paragraph("No transcription available")
+
     doc.save(file_path)
-    
+
     return file_path, filename
 
-# @app.post("/analyze-meeting", response_model=AnalysisResponse)
-# async def analyze_meeting(file: UploadFile = File(...)):
-#     """Complete pipeline: upload, transcribe, analyze, and save to Word document"""
-#     file_path = None
-#     try:
-#         # Save uploaded file
-#         file_path = await save_upload_file(file)
-        
-#         # Step 1: Transcribe audio
-#         transcription = await transcribe_audio(file_path)
-        
-#         # Step 2: Generate analysis
-#         analysis = await generate_meeting_analysis(transcription)
-        
-#         # Step 3: Parse and structure response
-#         mom_data = analysis.get("meeting_minutes", {})
-#         if isinstance(mom_data, dict):
-#             meeting_minutes = MeetingMinutes(
-#                 summary=mom_data.get("summary", ""),
-#                 key_decisions=mom_data.get("key_decisions", []),
-#                 #next_steps=mom_data.get("next_steps", []),
-#                 participants=mom_data.get("participants", [])
-#             )
-#         else:
-#             meeting_minutes = MeetingMinutes(
-#                 summary=str(mom_data),
-#                 key_decisions=[],
-#                 #next_steps=[],
-#                 participants=[]
-#             )
-        
-#         # Parse action points
-#         action_data = analysis.get("action_points", [])
-#         action_points = []
-        
-#         if isinstance(action_data, list):
-#             for item in action_data:
-#                 if isinstance(item, dict):
-#                     action_points.append(ActionPoint(
-#                         task=item.get("task", ""),
-#                         assignee=item.get("assignee", ""),
-#                         deadline=item.get("deadline", ""),
-#                         priority=item.get("priority", "Medium")
-#                     ))
-        
-#         # Create transcription preview
-#         transcription_preview = transcription
-        
-#         # Step 4: Save to Word document automatically
-#         analysis_for_export = {
-#             "meeting_minutes": meeting_minutes.dict(),
-#             "action_points": [ap.dict() for ap in action_points],
-#             "transcription": transcription
-#         }
-        
-#         # Use Word document instead of text file
-#         word_file_path, word_filename = save_analysis_to_word_file(analysis_for_export)
-        
-#         return AnalysisResponse(
-#             meeting_minutes=meeting_minutes,
-#             action_points=action_points,
-#             transcription_preview=transcription_preview,
-#             text_file_path=word_file_path,  # Now points to Word doc
-#             text_filename=word_filename     # Now has .docx extension
-#         )
-        
-#     except Exception as e:
-#         raise HTTPException(500, f"Analysis failed: {str(e)}")
-#     finally:
-#         # Cleanup temporary file
-#         if file_path:
-#             await cleanup_file(file_path)
+def clean_llm_json(text: str) -> str:
+    # remove code fences
+    text = text.replace("```json", "").replace("```", "").strip()
 
-# API endpoints
+    # remove ANY trailing commas before } or ]
+    text = re.sub(r",\s*([}\]])", r"\1", text)
+
+    # ensure proper quotes around keys
+    text = re.sub(r"(\w+):", r'"\1":', text)
+
+    # remove BOM or stray unicode
+    text = text.encode("utf-8", "ignore").decode()
+
+    return text
+
+
+def safe_json_loads(text: str):
+    cleaned = clean_llm_json(text)
+    try:
+        return json.loads(cleaned)
+    except Exception as e:
+        raise ValueError(f"JSON still invalid after cleaning: {e}\n\nCLEANED TEXT:\n{cleaned}")
+
 @app.get("/")
 async def root():
     return {"message": "Meeting Analyzer API", "version": "1.0.0"}
@@ -504,72 +500,94 @@ async def check_config():
     }
 
 @app.post("/analyze-meeting", response_model=AnalysisResponse)
-async def analyze_meeting(file: UploadFile = File(...)):
+async def analyze_meeting(
+    Title: str = Form(...),
+    file: UploadFile = File(...),
+    dateandtime: str = Form(None),
+    venue: str = Form(None)
+):
     """Complete pipeline: upload, transcribe, analyze, and save to text file"""
     file_path = None
     try:
-        # Save uploaded file
         file_path,filename = await save_upload_file(file)
-        
-        # Step 1: Transcribe audio
         transcription = await transcribe_audio(file_path)
-        
-        # Step 2: Generate analysis
         analysis = await generate_meeting_analysis(transcription)
-        # Step 3: Parse and structure response
         mom_data = analysis.get("meeting_minutes", {})
-        if isinstance(mom_data, dict):
+
+        if isinstance(mom_data, dict) and "raw_response" in mom_data:
+            raw1 = mom_data["raw_response"]
+            clean_json = clean_llm_json(raw1)
+            parsed1 = safe_json_loads(clean_json)
+
             meeting_minutes = MeetingMinutes(
-                summary=mom_data.get("summary", ""),
-                #key_decisions=mom_data.get("key_decisions", []),
-                #next_steps=mom_data.get("next_steps", []),
-                participants=mom_data.get("participants", [])
+                summary1=parsed1.get("summary1", ""),
+                summary2=parsed1.get("summary2", ""),
+                participants=parsed1.get("participants", []),
             )
+
+        elif isinstance(mom_data, dict):
+            meeting_minutes = MeetingMinutes(
+                summary1=mom_data.get("summary1", ""),
+                summary2=mom_data.get("summary2", ""),
+                participants=mom_data.get("participants", []),
+            )
+
         else:
             meeting_minutes = MeetingMinutes(
-                summary=str(mom_data),
-                #key_decisions=[],
-                #next_steps=[],
-                participants=[]
+                summary1=str(mom_data),
+                summary2=str(mom_data),
+                participants=[],
             )
-        
-        # Parse action points
+
         action_data = analysis.get("action_points", [])
         action_points = []
-        raw = action_data["raw_response"]
 
-        # Remove the code fences
-        clean_json = (
-            raw.replace("```json", "")
-               .replace("```", "")
-               .strip()
-        )
+        try:
+            if isinstance(action_data, dict) and "raw_response" in action_data:
+                raw = action_data["raw_response"]
 
-        # Convert to Python list
-        import json
-        action_items = json.loads(clean_json)
+                clean_json = (
+                    raw.replace("```json", "")
+                       .replace("```", "")
+                       .strip()
+                )
+
+                import json
+                parsed = json.loads(clean_json)
+
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        if isinstance(item, dict):
+                            action_points.append(ActionPoint(
+                                task=item.get("task", ""),
+                                assignee=item.get("assignee", ""),
+                                deadline=item.get("deadline", ""),
+                                priority=item.get("priority", "Medium")
+                            ))
+
+            elif isinstance(action_data, list):
+                for item in action_data:
+                    if isinstance(item, dict):
+                        action_points.append(ActionPoint(
+                            task=item.get("task", ""),
+                            assignee=item.get("assignee", ""),
+                            deadline=item.get("deadline", ""),
+                            priority=item.get("priority", "Medium")
+                        ))
+
+        except Exception as e:
+            print("Error parsing action points:", e)
+            action_points = []
         
-        if isinstance(action_items, list):
-            for item in action_items:
-                if isinstance(item, dict):
-                    action_points.append(ActionPoint(
-                        task=item.get("task", ""),
-                        assignee=item.get("assignee", ""),
-                        deadline=item.get("deadline", ""),
-                        priority=item.get("priority", "Medium")
-                    ))
-        
-        # Create transcription preview
         transcription_preview = transcription
-        
-        # Step 4: Save to text file automatically
-        analysis_for_export = {
+
+        analysis_result = {
             "meeting_minutes": meeting_minutes.dict(),
             "action_points": [ap.dict() for ap in action_points],
             "transcription": transcription
         }
         
-        text_file_path, text_filename = save_analysis_to_word_file(analysis_for_export,filename=filename)
+        text_file_path, text_filename = save_analysis_to_word_file(Title=Title, analysis_result=analysis_result, filename=filename,dateandtime=dateandtime,venue=venue,)
         
         return AnalysisResponse(
             meeting_minutes=meeting_minutes,
@@ -582,7 +600,6 @@ async def analyze_meeting(file: UploadFile = File(...)):
     except Exception as e:
         raise HTTPException(500, f"Analysis failed: {str(e)}")
     finally:
-        # Cleanup temporary file
         if file_path:
             await cleanup_file(file_path)
 

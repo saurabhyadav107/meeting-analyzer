@@ -1,0 +1,10 @@
+fastapi
+streamlit
+google-generativeai
+python-multipart
+uvicorn
+python-dotenv
+pydantic
+pydantic-settings
+aiofiles
+httpx
